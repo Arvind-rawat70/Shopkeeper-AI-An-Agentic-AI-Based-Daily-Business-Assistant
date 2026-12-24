@@ -1,2 +1,2 @@
 [tool.vercel]
-entrypoint = "ml.api:app"
+entrypoint = "backend.main:app"

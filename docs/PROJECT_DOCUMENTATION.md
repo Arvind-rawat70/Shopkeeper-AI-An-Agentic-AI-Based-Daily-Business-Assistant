@@ -399,6 +399,30 @@ The repository currently includes:
 
 It is suitable for a small-store operational assistant and can be extended with more product intelligence, inventory alerts, purchase-order creation, and richer analytics dashboards.
 
+## API Design
+
+- **Base app**: the FastAPI service is implemented in `ml/api.py` and exported at the repo root via `api.py`.
+
+- **Endpoints**:
+  - `GET /` — service status (returns `message`, `docs`, `health`).
+  - `GET /health` — health check, returns `{"status":"ok","model_loaded": <bool>}`.
+  - `POST /predict-demand` — predict product demand. Request model: `DemandPredictionRequest` with fields `item_id` (string), `target_week` (date), `current_sell_price` (float). Response: `{"item_id", "target_week", "predicted_demand"}`.
+  - `POST /reorder-recommendation` — compute reorder recommendation. Request model: `ReorderRequest` with `item_id`, `target_week`, `current_sell_price`, `safe_stock`, `current_stock`. Response includes `predicted_demand` and `recommended_order`.
+
+- **Model and configuration**:
+  - The API loads a joblib model from the path defined by the `MODEL_PATH` environment variable (default: `ml/models/demand_forecast_model.joblib`).
+  - If you want the API or the notebook to load data from a MySQL database, set the database environment variables in `.env`: `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_NAME`. These are consumed by `database/database.py` to build the SQLAlchemy `engine`.
+  - The forecasting service can optionally read recent history from a configured MySQL table by setting `FORECAST_HISTORY_TABLE` and the `FORECAST_HISTORY_*` column mapping environment variables.
+
+- **Logging**: API requests are logged to a local SQLite file placed next to `ml/api.py` (`api_logs.sqlite`) via the internal `write_api_log()` helper.
+
+- **Notes about the earlier DB error**:
+  - If you see `OperationalError: Access denied for user 'USER'@'localhost'`, it means the code attempted to connect with the placeholder credentials. To fix:
+    - Populate your `.env` with correct `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_NAME`, then restart the service; or
+    - Set `DB_URL` (or `MODEL_PATH`) in the environment before running the notebook or API; the notebook now reads `DB_URL` from the environment to avoid hardcoded credentials.
+
+See the examples in the "Example API Calls" section for curl requests. The interactive OpenAPI docs are available at `/docs` when the API is running.
+
 ## 14. Development Roadmap
 
 Potential future improvements include:

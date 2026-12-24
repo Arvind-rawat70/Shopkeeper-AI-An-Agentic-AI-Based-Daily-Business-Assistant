@@ -110,7 +110,7 @@ def get_llm():
         raise ValueError("GROQ_API_KEY is missing from your .env file.")
     return ChatGroq(
         model=GROQ_MODEL,
-        temperature=2.0,
+        temperature=0.0,
         api_key=GROQ_API_KEY,
     )
 
@@ -169,6 +169,11 @@ Business definitions:
   INTO OUTFILE, LOAD_FILE, SLEEP, or multiple statements.
 - For "today", use CURDATE(). For "this month", use the current calendar month.
 - For recent lists, use LIMIT 100 or less.
+- For month, year, or other grouped reports, every non-aggregated expression in SELECT must also appear in GROUP BY.
+- For monthly reports, select and group by YEAR(s.sale_date) and MONTH(s.sale_date), or use a grouped expression based only on sale_date components.
+- Never group by an alias from a SELECT expression or by a column from a subquery when it differs from the sales grouping.
+- In expense subqueries, GROUP BY YEAR(expense_date), MONTH(expense_date), not aliases such as exp_year or exp_month.
+- Never use DATE_FORMAT(., '%%Y-%%m') or Python-style percent escaping; use DATE_FORMAT(s.sale_date, '%Y-%m') only if grouping compatibility is handled correctly.
 
 User question: {question}
 """
@@ -204,8 +209,16 @@ def validate_readonly_sql(sql):
     if not isinstance(parsed, (exp.Select, exp.Subquery, exp.Union, exp.Intersect, exp.Except, exp.With)):
         raise ValueError("Only read-only SELECT queries are allowed.")
 
+    cte_names = {
+        cte.alias_or_name.lower()
+        for cte in parsed.find_all(exp.CTE)
+        if getattr(cte, "alias_or_name", None)
+    }
+
     for table in parsed.find_all(exp.Table):
-        table_name = table.name.lower()
+        table_name = table.name.lower() if table.name else ""
+        if table_name in cte_names:
+            continue
         if table_name not in ALLOWED_TABLES:
             raise ValueError(
                 f"The query referenced '{table_name}', which is not an allowed table."
@@ -227,11 +240,170 @@ def ask_business_question(question):
     """Generate safe read-only SQL and return the matching rows as a DataFrame."""
     llm = get_llm()
     started_at = time.perf_counter()
-    # Log the incoming user question from the UI
     try:
         write_log(datetime.utcnow().isoformat(), "INFO", "ui_question", question, {"source": "ui"})
     except Exception:
         pass
+
+    # Handle this strict monthly-profitability question deterministically.
+    # It avoids LLM-generated GROUP BY errors and is fully compatible with
+    # MySQL's ONLY_FULL_GROUP_BY mode.
+    q = question.strip().lower()
+    asks_lowest_profitable_month = (
+        "month" in q
+        and ("lowest" in q or "least" in q or "minimum" in q)
+        and ("sales" in q or "revenue" in q)
+        and ("profit" in q or "profitable" in q)
+        and re.search(r"20\d{2}", q)
+    )
+
+    if asks_lowest_profitable_month:
+        year_match = re.search(r"20\d{2}", q)
+        year = int(year_match.group(0))
+        sql = f"""
+WITH monthly_sales AS (
+    SELECT
+        YEAR(s.sale_date) AS sales_year,
+        MONTH(s.sale_date) AS sales_month,
+        SUM(s.quantity * s.sale_price) AS revenue,
+        SUM(s.quantity * p.purchase_price) AS product_cost,
+        SUM(s.quantity * s.sale_price) - SUM(s.quantity * p.purchase_price) AS gross_profit
+    FROM sales s
+    JOIN products p ON p.product_id = s.product_id
+    WHERE YEAR(s.sale_date) = :year
+    GROUP BY YEAR(s.sale_date), MONTH(s.sale_date)
+),
+monthly_expenses AS (
+    SELECT
+        YEAR(expense_date) AS expense_year,
+        MONTH(expense_date) AS expense_month,
+        SUM(amount) AS total_expense
+    FROM expenses
+    WHERE YEAR(expense_date) = :year
+    GROUP BY YEAR(expense_date), MONTH(expense_date)
+)
+SELECT
+    ms.sales_month AS month_number,
+    ms.revenue,
+    ms.product_cost,
+    ms.gross_profit,
+    IFNULL(me.total_expense, 0) AS expenses,
+    ms.gross_profit - IFNULL(me.total_expense, 0) AS net_profit
+FROM monthly_sales ms
+LEFT JOIN monthly_expenses me
+  ON ms.sales_year = me.expense_year
+ AND ms.sales_month = me.expense_month
+WHERE ms.gross_profit - IFNULL(me.total_expense, 0) > 0
+ORDER BY ms.revenue ASC
+LIMIT 1
+"""
+        result_df = read_df(sql, {"year": year})
+        sql = validate_readonly_sql(sql)
+        try:
+            write_log(datetime.utcnow().isoformat(), "INFO", "generated_sql", sql, {"source": "ui", "deterministic": True})
+        except Exception:
+            pass
+
+        if result_df.empty:
+            answer = f"No profitable month with sales was found for {year}."
+        else:
+            row = result_df.iloc[0]
+            month_names = ["", "January", "February", "March", "April", "May", "June",
+                           "July", "August", "September", "October", "November", "December"]
+            month_number = int(row["month_number"])
+            answer = (
+                f"The month with the lowest sales and positive profit in {year} is "
+                f"{month_names[month_number]}, with sales of {money(row['revenue'])} "
+                f"and estimated net profit of {money(row['net_profit'])}."
+            )
+
+        try:
+            write_log(datetime.utcnow().isoformat(), "INFO", "assistant_answer", answer,
+                      {"source": "ui", "direct": True, "response_time_ms": round((time.perf_counter() - started_at) * 1000, 2)})
+        except Exception:
+            pass
+        return answer, sql, None
+
+    date_match = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](20\d{2})", q)
+    if date_match and ("units" in q or "sold" in q):
+        day, month, year = int(date_match.group(1)), int(date_match.group(2)), int(date_match.group(3))
+        product_name = None
+        product_match = re.search(r"(?:of|for)\s+(.+?)\s+(?:were\s+)?sold", question, flags=re.IGNORECASE)
+        if product_match:
+            product_name = product_match.group(1).strip()
+        sql = "SELECT IFNULL(SUM(s.quantity), 0) AS total_units_sold FROM sales s JOIN products p ON p.product_id = s.product_id WHERE s.sale_date = :sale_date"
+        params = {"sale_date": date(year, month, day)}
+        if product_name:
+            sql += " AND p.name LIKE :product_name"
+            params["product_name"] = f"%{product_name}%"
+        result_df = read_df(sql, params)
+        sql = validate_readonly_sql(sql)
+        units = int(result_df.iloc[0]["total_units_sold"])
+        answer = f"{units} units of {product_name} were sold on {day}/{month}/{year}." if product_name else f"A total of {units} units were sold on {day}/{month}/{year}."
+        return answer, sql, None
+
+    report_year_match = re.search(r"20\d{2}", q)
+    report_year = int(report_year_match.group(0)) if report_year_match else 2026
+    asks_all_months = "month" in q and ("all" in q or "every" in q or "each" in q) and ("sales" in q or "revenue" in q or "profit" in q)
+    asks_october = "october" in q or "octobar" in q
+
+    if asks_all_months or asks_october:
+        if asks_october:
+            sql = """
+WITH ms AS (
+ SELECT YEAR(s.sale_date) AS sales_year, MONTH(s.sale_date) AS sales_month,
+ SUM(s.quantity*s.sale_price) AS revenue,
+ SUM(s.quantity*s.sale_price)-SUM(s.quantity*p.purchase_price) AS gross_profit
+ FROM sales s JOIN products p ON p.product_id=s.product_id
+ WHERE MONTH(s.sale_date)=10 AND YEAR(s.sale_date) IN (:previous_year,:current_year)
+ GROUP BY YEAR(s.sale_date),MONTH(s.sale_date)
+), me AS (
+ SELECT YEAR(expense_date) AS expense_year,MONTH(expense_date) AS expense_month,
+ SUM(amount) AS total_expense
+ FROM expenses
+ WHERE MONTH(expense_date)=10 AND YEAR(expense_date) IN (:previous_year,:current_year)
+ GROUP BY YEAR(expense_date),MONTH(expense_date)
+)
+SELECT ms.sales_year AS year,ms.revenue,ms.gross_profit,
+IFNULL(me.total_expense,0) AS expenses,
+ms.gross_profit-IFNULL(me.total_expense,0) AS net_profit
+FROM ms LEFT JOIN me ON ms.sales_year=me.expense_year AND ms.sales_month=me.expense_month
+ORDER BY ms.sales_year DESC LIMIT 2
+"""
+            params = {"previous_year": report_year - 1, "current_year": report_year}
+        else:
+            sql = """
+WITH ms AS (
+ SELECT YEAR(s.sale_date) AS sales_year,MONTH(s.sale_date) AS sales_month,
+ SUM(s.quantity*s.sale_price) AS revenue,
+ SUM(s.quantity*s.sale_price)-SUM(s.quantity*p.purchase_price) AS gross_profit
+ FROM sales s JOIN products p ON p.product_id=s.product_id
+ WHERE YEAR(s.sale_date)=:year
+ GROUP BY YEAR(s.sale_date),MONTH(s.sale_date)
+), me AS (
+ SELECT YEAR(expense_date) AS expense_year,MONTH(expense_date) AS expense_month,
+ SUM(amount) AS total_expense
+ FROM expenses WHERE YEAR(expense_date)=:year
+ GROUP BY YEAR(expense_date),MONTH(expense_date)
+)
+SELECT ms.sales_month AS month_number,ms.revenue,ms.gross_profit,
+IFNULL(me.total_expense,0) AS expenses,
+ms.gross_profit-IFNULL(me.total_expense,0) AS net_profit
+FROM ms LEFT JOIN me ON ms.sales_year=me.expense_year AND ms.sales_month=me.expense_month
+ORDER BY ms.sales_month ASC LIMIT 12
+"""
+            params = {"year": report_year}
+        result_df = read_df(sql, params)
+        sql = validate_readonly_sql(sql)
+        month_names = ["","January","February","March","April","May","June","July","August","September","October","November","December"]
+        if result_df.empty:
+            answer = f"No matching monthly records were found for {report_year}."
+        elif asks_october:
+            answer = "October comparison:\n" + "\n".join(f"- {int(r['year'])}: sales {money(r['revenue'])}, net profit {money(r['net_profit'])}." for _, r in result_df.iterrows())
+        else:
+            answer = f"Here is the monthly sales and profit report for {report_year}:\n" + "\n".join(f"- {month_names[int(r['month_number'])]}: sales {money(r['revenue'])}, expenses {money(r['expenses'])}, net profit {money(r['net_profit'])}." for _, r in result_df.iterrows())
+        return answer, sql, None
+
     sql_response = llm.invoke(make_sql_prompt(question))
     sql = validate_readonly_sql(str(sql_response.content))
     # Log the generated SQL
@@ -258,6 +430,108 @@ def ask_business_question(question):
         except Exception:
             pass
         return direct_answer, sql, None
+
+    # Handle month-based reports deterministically. This avoids invalid
+    # LLM-generated joins and GROUP BY expressions under ONLY_FULL_GROUP_BY.
+    report_year_match = re.search(r"20\d{2}", q)
+    report_year = int(report_year_match.group(0)) if report_year_match else 2026
+
+    asks_all_months = (
+        "month" in q
+        and ("all" in q or "every" in q or "each" in q)
+        and ("sales" in q or "revenue" in q or "profit" in q)
+    )
+    asks_october = "october" in q or "octobar" in q
+
+    if asks_all_months or asks_october:
+        if asks_october:
+            sql = """
+WITH monthly_sales AS (
+    SELECT YEAR(s.sale_date) AS sales_year,
+           MONTH(s.sale_date) AS sales_month,
+           SUM(s.quantity * s.sale_price) AS revenue,
+           SUM(s.quantity * s.sale_price) - SUM(s.quantity * p.purchase_price) AS gross_profit
+    FROM sales s JOIN products p ON p.product_id = s.product_id
+    WHERE MONTH(s.sale_date) = 10
+      AND YEAR(s.sale_date) IN (:previous_year, :current_year)
+    GROUP BY YEAR(s.sale_date), MONTH(s.sale_date)
+), monthly_expenses AS (
+    SELECT YEAR(expense_date) AS expense_year,
+           MONTH(expense_date) AS expense_month,
+           SUM(amount) AS total_expense
+    FROM expenses
+    WHERE MONTH(expense_date) = 10
+      AND YEAR(expense_date) IN (:previous_year, :current_year)
+    GROUP BY YEAR(expense_date), MONTH(expense_date)
+)
+SELECT ms.sales_year AS year,
+       ms.revenue,
+       ms.gross_profit,
+       IFNULL(me.total_expense, 0) AS expenses,
+       ms.gross_profit - IFNULL(me.total_expense, 0) AS net_profit
+FROM monthly_sales ms
+LEFT JOIN monthly_expenses me
+  ON ms.sales_year = me.expense_year AND ms.sales_month = me.expense_month
+ORDER BY ms.sales_year DESC LIMIT 2
+"""
+            params = {"previous_year": report_year - 1, "current_year": report_year}
+        else:
+            sql = """
+WITH monthly_sales AS (
+    SELECT YEAR(s.sale_date) AS sales_year,
+           MONTH(s.sale_date) AS sales_month,
+           SUM(s.quantity * s.sale_price) AS revenue,
+           SUM(s.quantity * s.sale_price) - SUM(s.quantity * p.purchase_price) AS gross_profit
+    FROM sales s JOIN products p ON p.product_id = s.product_id
+    WHERE YEAR(s.sale_date) = :year
+    GROUP BY YEAR(s.sale_date), MONTH(s.sale_date)
+), monthly_expenses AS (
+    SELECT YEAR(expense_date) AS expense_year,
+           MONTH(expense_date) AS expense_month,
+           SUM(amount) AS total_expense
+    FROM expenses
+    WHERE YEAR(expense_date) = :year
+    GROUP BY YEAR(expense_date), MONTH(expense_date)
+)
+SELECT ms.sales_month AS month_number,
+       ms.revenue,
+       ms.gross_profit,
+       IFNULL(me.total_expense, 0) AS expenses,
+       ms.gross_profit - IFNULL(me.total_expense, 0) AS net_profit
+FROM monthly_sales ms
+LEFT JOIN monthly_expenses me
+  ON ms.sales_year = me.expense_year AND ms.sales_month = me.expense_month
+ORDER BY ms.sales_month ASC LIMIT 12
+"""
+            params = {"year": report_year}
+
+        result_df = read_df(sql, params)
+        sql = validate_readonly_sql(sql)
+        month_names = ["", "January", "February", "March", "April", "May", "June",
+                       "July", "August", "September", "October", "November", "December"]
+        if result_df.empty:
+            answer = f"No matching monthly records were found for {report_year}."
+        elif asks_october:
+            lines = ["October comparison:"]
+            for _, row in result_df.iterrows():
+                lines.append(f"- {int(row['year'])}: sales {money(row['revenue'])}, net profit {money(row['net_profit'])}.")
+            answer = "\n".join(lines)
+        else:
+            lines = [f"Here is the monthly sales and profit report for {report_year}:\n"]
+            for _, row in result_df.iterrows():
+                month_number = int(row["month_number"])
+                lines.append(f"- {month_names[month_number]}: sales {money(row['revenue'])}, expenses {money(row['expenses'])}, net profit {money(row['net_profit'])}.")
+            answer = "\n".join(lines)
+
+        try:
+            write_log(datetime.utcnow().isoformat(), "INFO", "assistant_answer", answer,
+                      {"source": "ui", "direct": True,
+                       "response_time_ms": round((time.perf_counter() - started_at) * 1000, 2)})
+            write_log(datetime.utcnow().isoformat(), "INFO", "generated_sql", sql,
+                      {"source": "ui", "deterministic": True})
+        except Exception:
+            pass
+        return answer, sql, None
 
     # Summarize the result without asking the LLM to generate or execute more SQL.
     sample = result_df.head(20).to_dict(orient="records")
@@ -725,10 +999,22 @@ with tab_forecast:
 
         # The M5 model may expect item IDs such as HOBBIES_1_001.
         # This override lets the user map a MySQL product to the model's training ID.
+        default_model_item_id = os.getenv("MODEL_ITEM_ID_MAP", "").strip()
+        if default_model_item_id:
+            mapped_value = next(
+                (value.strip() for pair in default_model_item_id.split(";") if ":" in pair and str(selected["product_id"]).strip() == pair.split(":", 1)[0].strip()),
+                "",
+            )
+        else:
+            mapped_value = str(selected["product_id"])
+
+        if not mapped_value:
+            mapped_value = str(selected["product_id"])
+
         model_item_id = st.text_input(
             "Model item_id",
-            value=str(selected["product_id"]),
-            help="Use the exact item_id format used during model training. Map MySQL product IDs to training IDs if they differ.",
+            value=mapped_value,
+            help="Use the exact item_id format used during model training, such as HOBBIES_1_001. MySQL product_id values like 1 are not the same as training item_id values.",
         )
 
         c1, c2, c3 = st.columns(3)

@@ -3,7 +3,7 @@ from pathlib import Path
 import sys as _sys
 
 # Ensure project root is on sys.path when running this module directly
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _sys.path.insert(0, str(PROJECT_ROOT))
 from typing import Optional
 import sys
@@ -34,8 +34,12 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.checkpoint.memory import MemorySaver
 
 print("[INIT] Importing database tools...", flush=True)
-import tools as db
-from config import MODEL, TEMPERATURE, TIMEOUT_SECONDS, MAX_RETRIES
+try:
+    from . import tools as db
+    from .config import MODEL, TEMPERATURE, TIMEOUT_SECONDS, MAX_RETRIES
+except ImportError:
+    import tools as db
+    from config import MODEL, TEMPERATURE, TIMEOUT_SECONDS, MAX_RETRIES
 
 print(f"[INIT] Using model: {MODEL}")
 print("[INIT] All imports successful!", flush=True)
@@ -45,23 +49,22 @@ import json
 # database.py which can shadow the database/ package, so try normal import
 # first and fall back to loading the file directly by path.
 try:
-    import database.logger as _db_logger
-    write_log = _db_logger.write_log
+    from .logger import init_db as _init_db_logger, write_log
     try:
-        _db_logger.init_db()
+        _init_db_logger()
     except Exception:
         pass
 except Exception:
-    import importlib.util
-    logger_path = PROJECT_ROOT / "database" / "logger.py"
-    spec = importlib.util.spec_from_file_location("db_logger", str(logger_path))
-    _db_logger = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(_db_logger)
-    write_log = getattr(_db_logger, "write_log")
     try:
-        _db_logger.init_db()
+        from backend.database.logger import init_db as _init_db_logger, write_log
+        _init_db_logger()
     except Exception:
-        pass
+        import importlib.util
+        logger_path = PROJECT_ROOT / "backend" / "database" / "logger.py"
+        spec = importlib.util.spec_from_file_location("db_logger", str(logger_path))
+        _db_logger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_db_logger)
+        write_log = getattr(_db_logger, "write_log")
 
 
 def _safe_result(result):

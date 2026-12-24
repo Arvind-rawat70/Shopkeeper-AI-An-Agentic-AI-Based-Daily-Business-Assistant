@@ -1,4 +1,4 @@
-import json
+﻿import json
 import os
 import sqlite3
 from datetime import date, datetime
@@ -24,11 +24,39 @@ app = FastAPI(
 )
 
 
-# Load trained ML model relative to this file so it works from any CWD.
-model = None
 base_dir = Path(__file__).resolve().parent
-default_model_path = base_dir / "models" / "demand_forecast_model.joblib"
-model_path = Path(os.getenv("MODEL_PATH", str(default_model_path)))
+project_root = base_dir.parents[1]
+
+
+# Load trained ML model relative to this project so it works from any CWD.
+model = None
+
+
+def resolve_model_path() -> Path:
+    """Prefer MODEL_PATH, then the current known models in the repo."""
+    env_path = os.getenv("MODEL_PATH", "").strip()
+    candidates = []
+    if env_path:
+        candidates.append(Path(env_path))
+
+    candidates.extend([
+        base_dir / "models" / "demand_forecast_model.joblib",
+        base_dir / "models" / "demand_forecast_synthetic.joblib",
+        project_root / "ml" / "models" / "demand_forecast_model.joblib",
+        project_root / "ml" / "models" / "demand_forecast_synthetic.joblib",
+    ])
+
+    for candidate in candidates:
+        if not candidate:
+            continue
+        candidate = candidate if candidate.is_absolute() else (project_root / candidate).resolve()
+        if candidate.exists():
+            return candidate
+
+    return (base_dir / "models" / "demand_forecast_model.joblib").resolve()
+
+
+model_path = resolve_model_path()
 try:
     model = joblib.load(model_path)
 except Exception as exc:
@@ -60,8 +88,10 @@ def health_check():
 
 @app.middleware("http")
 async def log_api_requests(request: Request, call_next):
+    start_time = datetime.utcnow()
     try:
         response = await call_next(request)
+        elapsed_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
         write_api_log(
             "INFO",
             "ml_api",
@@ -69,9 +99,11 @@ async def log_api_requests(request: Request, call_next):
             request.url.path,
             "request completed",
             status_code=response.status_code,
+            response_time_ms=round(elapsed_ms, 2),
         )
         return response
     except Exception as exc:
+        elapsed_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
         write_api_log(
             "ERROR",
             "ml_api",
@@ -79,11 +111,12 @@ async def log_api_requests(request: Request, call_next):
             request.url.path,
             str(exc),
             exception_type=type(exc).__name__,
+            response_time_ms=round(elapsed_ms, 2),
         )
         raise
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = project_root
 DATA_DIR = PROJECT_ROOT / "data"
 API_LOG_DB = Path(__file__).resolve().with_name("api_logs.sqlite")
 
@@ -133,14 +166,94 @@ numeric_cols = [
     "lag_1", "lag_2", "lag_4", "lag_8",
     "rolling_mean_4", "rolling_std_4",
     "rolling_mean_8", "rolling_std_8",
+    "nonzero_rate_8",
     "month", "week_of_year", "year",
     "price_change", "price_lag_1", "sell_price"
 ]
 
 
+def get_model_predictor():
+    """Return the underlying sklearn estimator for either a direct model or a saved bundle."""
+    if isinstance(model, dict):
+        return model.get("model", model)
+    return model
+
+
+def get_model_feature_columns() -> list[str]:
+    """Use the model’s saved feature list when present; otherwise fall back to legacy defaults."""
+    if isinstance(model, dict):
+        features = model.get("features")
+        if features:
+            return list(features)
+    return categorical_cols + numeric_cols
+
+
+def load_forecast_history_from_mysql(item_id: str, weeks_back: int = 10) -> pd.DataFrame:
+    """Load sales history from MySQL when a matching forecast table is configured."""
+    table_name = os.getenv("FORECAST_HISTORY_TABLE", "").strip()
+    if not table_name:
+        raise ValueError("FORECAST_HISTORY_TABLE is not configured.")
+
+    item_col = os.getenv("FORECAST_HISTORY_ITEM_ID_COL", "item_id").strip()
+    week_col = os.getenv("FORECAST_HISTORY_WEEK_COL", "week").strip()
+    sales_col = os.getenv("FORECAST_HISTORY_SALES_COL", "sales").strip()
+    price_col = os.getenv("FORECAST_HISTORY_PRICE_COL", "sell_price").strip()
+
+    if not all([item_col, week_col, sales_col, price_col]):
+        raise ValueError(
+            "FORECAST_HISTORY_* environment variables are incomplete for MySQL forecast loading."
+        )
+
+    try:
+        from backend.database.database import engine as db_engine
+    except Exception as exc:  # pragma: no cover - environment-specific failure path
+        raise RuntimeError(
+            "MySQL forecast history is configured but the database connection is not available. "
+            "Set DB_USER, DB_PASSWORD, DB_HOST, and DB_NAME in the environment."
+        ) from exc
+
+    sql = (
+        f"SELECT {item_col} AS item_id, {week_col} AS week, {sales_col} AS sales, {price_col} AS sell_price "
+        f"FROM {table_name} "
+        f"WHERE {item_col} = :item_id "
+        f"ORDER BY {week_col} DESC "
+        f"LIMIT :limit"
+    )
+
+    with db_engine.connect() as connection:
+        history_df = pd.read_sql(
+            sql,
+            connection,
+            params={"item_id": str(item_id), "limit": max(1, int(weeks_back))},
+        )
+
+    if history_df.empty:
+        return history_df
+
+    history_df = history_df.copy()
+    history_df["item_id"] = history_df["item_id"].astype(str)
+    history_df["week"] = pd.to_datetime(history_df["week"])
+    history_df["sales"] = pd.to_numeric(history_df["sales"], errors="coerce")
+    history_df["sell_price"] = pd.to_numeric(history_df["sell_price"], errors="coerce")
+    history_df = history_df.dropna(subset=["sales", "sell_price"]).reset_index(drop=True)
+    return history_df.sort_values("week").reset_index(drop=True)
+
+
 def get_weekly_history_from_db(item_id: str, weeks_back: int = 10) -> pd.DataFrame:
     """Build the same weekly sales history used during model training."""
-    item_id = str(item_id)
+    item_id = str(item_id).strip()
+    if not item_id:
+        raise ValueError("item_id must not be blank.")
+
+    table_name = os.getenv("FORECAST_HISTORY_TABLE", "").strip()
+    if table_name:
+        try:
+            history_df = load_forecast_history_from_mysql(item_id, weeks_back=weeks_back)
+            if not history_df.empty:
+                return history_df.tail(max(1, int(weeks_back))).reset_index(drop=True)
+        except Exception:
+            pass
+
     sales_path = DATA_DIR / "sales_train_validation.csv"
     calendar_path = DATA_DIR / "calendar.csv"
     prices_path = DATA_DIR / "sell_prices.csv"
@@ -221,6 +334,10 @@ def engineer_features(history_df: pd.DataFrame) -> pd.DataFrame:
         df[f"rolling_std_{window}"] = df.groupby("item_id")["sales"].transform(
             lambda s: s.shift(1).rolling(window).std()
         )
+
+    df["nonzero_rate_8"] = df.groupby("item_id")["sales"].transform(
+        lambda s: (s.shift(1) > 0).rolling(8).mean()
+    )
 
     df["month"] = df["week"].dt.month
     df["week_of_year"] = df["week"].dt.isocalendar().week.astype(int)
@@ -314,17 +431,31 @@ def predict_item_demand(
     3. Apply the same feature engineering used during training.
     4. Predict demand using the trained ML model.
     """
-    if model is None:
-        raise RuntimeError(f"Prediction model could not be loaded from {model_path}")
 
-    history_df = get_weekly_history_from_db(item_id, weeks_back=10)
-    history_df = append_target_week(history_df, target_week, current_sell_price)
+    # 1. Retrieve recent sales history
+    history_df = get_weekly_history_from_db(
+        item_id,
+        weeks_back=10
+    )
+
+    # 2. Append target week
+    history_df = append_target_week(
+        history_df,
+        target_week,
+        current_sell_price
+    )
+
+    # 3. Apply feature engineering
     features_df = engineer_features(history_df)
 
-    X_new = features_df.iloc[[-1]][categorical_cols + numeric_cols]
-    predicted_demand = model.predict(X_new)[0]
+    # 4. Select the latest row using the model’s saved feature list when available.
+    feature_columns = get_model_feature_columns()
+    X_new = features_df.iloc[[-1]][feature_columns]
 
-    return max(0, float(predicted_demand))
+    # 5. Predict demand
+    predicted_demand = get_model_predictor().predict(X_new)[0]
+
+    return max(0, predicted_demand)
 
 
 # --------------------------------------------------
@@ -430,3 +561,4 @@ def reorder_recommendation(request: ReorderRequest):
         recommended_order=result["recommended_order"],
     )
     return result
+
