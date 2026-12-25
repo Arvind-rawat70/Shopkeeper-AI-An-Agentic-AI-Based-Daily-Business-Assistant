@@ -62,27 +62,41 @@ def _rows_to_dicts(result):
 # ---------------------------------------------------------------------
 
 def get_all_products():
-    """Return all products with their current stock."""
+    """Return products with the main product fields only."""
     with engine.connect() as connection:
-        result = connection.execute(text("SELECT * FROM products"))
+        result = connection.execute(text("""
+            SELECT product_id, name, category, purchase_price,
+                   selling_price, stock_quantity, supplier_id
+            FROM products
+        """))
         return _rows_to_dicts(result)
 
 
 def get_product_by_name(name: str):
-    """Fetch a single product's details by (partial, case-insensitive) name."""
+    """Fetch a product's main fields by partial, case-insensitive name match."""
     with engine.connect() as connection:
         result = connection.execute(
-            text("SELECT * FROM products WHERE name LIKE :name"),
+            text("""
+                SELECT product_id, name, category, purchase_price,
+                       selling_price, stock_quantity, supplier_id
+                FROM products
+                WHERE name LIKE :name
+            """),
             {"name": f"%{name}%"},
         )
         return _rows_to_dicts(result)
 
 
 def get_low_stock_products(threshold: int = 20):
-    """Return products where stock_quantity is below the given threshold."""
+    """Return low-stock products with only the main product fields."""
     with engine.connect() as connection:
         result = connection.execute(
-            text("SELECT * FROM products WHERE stock_quantity < :threshold"),
+            text("""
+                SELECT product_id, name, category, purchase_price,
+                       selling_price, stock_quantity, supplier_id
+                FROM products
+                WHERE stock_quantity < :threshold
+            """),
             {"threshold": threshold},
         )
         return _rows_to_dicts(result)
