@@ -1,6 +1,7 @@
 ﻿import json
 import os
 import sqlite3
+import tempfile
 from datetime import date, datetime
 from pathlib import Path
 
@@ -118,7 +119,9 @@ async def log_api_requests(request: Request, call_next):
 
 PROJECT_ROOT = project_root
 DATA_DIR = PROJECT_ROOT / "data"
-API_LOG_DB = Path(__file__).resolve().with_name("api_logs.sqlite")
+# Vercel's deployed source directory is read-only; serverless functions may
+# write only to the temporary directory. Logs there are intentionally ephemeral.
+API_LOG_DB = Path(tempfile.gettempdir()) / "shopkeeper_api_logs.sqlite"
 
 
 def init_api_log_db() -> None:
