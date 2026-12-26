@@ -4,6 +4,7 @@ APScheduler
 
 pandas
 numpy
+joblib
 
 sqlalchemy
 sqlglot
