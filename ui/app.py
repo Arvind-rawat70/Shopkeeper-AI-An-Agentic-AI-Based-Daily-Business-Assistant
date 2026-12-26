@@ -23,7 +23,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from chat_response_utils import build_direct_business_answer
+from chat_response_utils import build_direct_business_answer, monthly_profitability_request
 
 # Import the logger from its actual package location; logging is optional if
 # the hosting platform does not permit writing to the app directory.
@@ -259,6 +259,72 @@ def ask_business_question(question):
     # It avoids LLM-generated GROUP BY errors and is fully compatible with
     # MySQL's ONLY_FULL_GROUP_BY mode.
     q = question.strip().lower()
+    profitability_request = monthly_profitability_request(question)
+    if profitability_request:
+        direction, requested_year = profitability_request
+        year_filter_sales = "WHERE YEAR(s.sale_date) = :year" if requested_year else ""
+        year_filter_expenses = "WHERE YEAR(expense_date) = :year" if requested_year else ""
+        sort_order = "DESC" if direction == "highest" else "ASC"
+        sql = f"""
+WITH monthly_sales AS (
+    SELECT
+        YEAR(s.sale_date) AS sales_year,
+        MONTH(s.sale_date) AS sales_month,
+        SUM(s.quantity * s.sale_price) AS revenue,
+        SUM(s.quantity * p.purchase_price) AS product_cost
+    FROM sales s
+    JOIN products p ON p.product_id = s.product_id
+    {year_filter_sales}
+    GROUP BY YEAR(s.sale_date), MONTH(s.sale_date)
+), monthly_expenses AS (
+    SELECT
+        YEAR(expense_date) AS expense_year,
+        MONTH(expense_date) AS expense_month,
+        SUM(amount) AS total_expense
+    FROM expenses
+    {year_filter_expenses}
+    GROUP BY YEAR(expense_date), MONTH(expense_date)
+)
+SELECT
+    ms.sales_year AS year,
+    ms.sales_month AS month_number,
+    ms.revenue,
+    ms.product_cost,
+    IFNULL(me.total_expense, 0) AS expenses,
+    ms.revenue - ms.product_cost - IFNULL(me.total_expense, 0) AS net_profit
+FROM monthly_sales ms
+LEFT JOIN monthly_expenses me
+  ON ms.sales_year = me.expense_year
+ AND ms.sales_month = me.expense_month
+ORDER BY net_profit {sort_order}, ms.sales_year DESC, ms.sales_month ASC
+LIMIT 1
+"""
+        params = {"year": requested_year} if requested_year else None
+        sql = validate_readonly_sql(sql)
+        result_df = read_df(sql, params)
+        if result_df.empty:
+            answer = "No monthly sales records were found" + (f" for {requested_year}." if requested_year else ".")
+        else:
+            row = result_df.iloc[0]
+            month_names = ["", "January", "February", "March", "April", "May", "June",
+                           "July", "August", "September", "October", "November", "December"]
+            month_name = month_names[int(row["month_number"])]
+            year_text = f" {int(row['year'])}" if not requested_year else ""
+            qualifier = "most" if direction == "highest" else "least"
+            answer = (
+                f"The {qualifier} profitable month is {month_name}{year_text}, "
+                f"with estimated net profit of {money(row['net_profit'])}."
+            )
+        try:
+            write_log(datetime.utcnow().isoformat(), "INFO", "generated_sql", sql,
+                      {"source": "ui", "deterministic": True})
+            write_log(datetime.utcnow().isoformat(), "INFO", "assistant_answer", answer,
+                      {"source": "ui", "direct": True,
+                       "response_time_ms": round((time.perf_counter() - started_at) * 1000, 2)})
+        except Exception:
+            pass
+        return answer, sql, None
+
     asks_lowest_profitable_month = (
         "month" in q
         and ("lowest" in q or "least" in q or "minimum" in q)

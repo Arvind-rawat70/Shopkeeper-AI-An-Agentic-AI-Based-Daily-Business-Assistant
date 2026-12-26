@@ -1,6 +1,22 @@
 import pandas as pd
 
-from chat_response_utils import build_direct_business_answer
+from chat_response_utils import build_direct_business_answer, monthly_profitability_request
+
+
+def test_monthly_profitability_request_handles_unqualified_highest_month():
+    assert monthly_profitability_request("Which month is most profitable?") == ("highest", None)
+
+
+def test_monthly_profitability_request_extracts_year_and_lowest_direction():
+    assert monthly_profitability_request("Which month had the lowest profit in 2025?") == ("lowest", 2025)
+
+
+def test_monthly_profitability_request_ignores_non_ranking_question():
+    assert monthly_profitability_request("Show profit by month") is None
+
+
+def test_monthly_profitability_request_preserves_lowest_revenue_special_case():
+    assert monthly_profitability_request("Which month had the lowest sales and profit in 2025?") is None
 
 
 def test_low_stock_name_question_returns_only_targeted_result():
