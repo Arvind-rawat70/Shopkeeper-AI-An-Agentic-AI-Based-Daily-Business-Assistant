@@ -23,7 +23,43 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from chat_response_utils import build_direct_business_answer, monthly_profitability_request
+try:
+    from chat_response_utils import build_direct_business_answer, monthly_profitability_request
+except ImportError:
+    # Streamlit deployments can occasionally start from an incomplete/stale
+    # checkout. Keep the UI bootable if the root-level helper module is absent.
+    def monthly_profitability_request(question: str):
+        normalized_question = re.sub(r"\s+", " ", question.lower()).strip()
+        if "month" not in normalized_question or not re.search(r"\bprofit(?:able)?\b", normalized_question):
+            return None
+        if re.search(r"\b(most|highest|maximum|best)\b", normalized_question):
+            direction = "highest"
+        elif re.search(r"\b(least|lowest|minimum|worst)\b", normalized_question):
+            direction = "lowest"
+        else:
+            return None
+        year_match = re.search(r"\b(20\d{2})\b", normalized_question)
+        year = int(year_match.group(1)) if year_match else None
+        if direction == "lowest" and year and re.search(r"\b(sales|revenue)\b", normalized_question):
+            return None
+        return direction, year
+
+    def build_direct_business_answer(question: str, result_df: pd.DataFrame):
+        normalized_question = re.sub(r"\s+", " ", question.lower()).strip()
+        if "lowest stock" not in normalized_question or result_df is None or result_df.empty:
+            return None
+        if "name" not in result_df.columns or "stock_quantity" not in result_df.columns:
+            return None
+        stocks = pd.to_numeric(result_df["stock_quantity"], errors="coerce")
+        valid_rows = result_df.loc[stocks.notna()]
+        if valid_rows.empty:
+            return None
+        lowest_index = pd.to_numeric(valid_rows["stock_quantity"], errors="coerce").idxmin()
+        product = valid_rows.loc[lowest_index]
+        return (
+            f"The product with the lowest stock right now is {product['name']}, "
+            f"with {int(product['stock_quantity'])} units currently in stock."
+        )
 
 # Import the logger from its actual package location; logging is optional if
 # the hosting platform does not permit writing to the app directory.
