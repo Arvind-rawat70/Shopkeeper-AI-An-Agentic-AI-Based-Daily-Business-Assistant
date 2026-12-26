@@ -24,28 +24,31 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from chat_response_utils import build_direct_business_answer
 
-# Robust import of the centralized logger. Handle potential name shadowing
+# Import the logger from its actual package location; logging is optional if
+# the hosting platform does not permit writing to the app directory.
 try:
-    import database.logger as _db_logger
-    write_log = _db_logger.write_log
+    from backend.database.logger import init_db, write_log
+
     try:
-        _db_logger.init_db()
+        init_db()
     except Exception:
         pass
 except Exception:
-    import importlib.util
-    logger_path = PROJECT_ROOT / "database" / "logger.py"
-    spec = importlib.util.spec_from_file_location("db_logger", str(logger_path))
-    _db_logger = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(_db_logger)
-    write_log = getattr(_db_logger, "write_log")
-    try:
-        _db_logger.init_db()
-    except Exception:
+    def write_log(*args, **kwargs):
         pass
 
 load_dotenv(PROJECT_ROOT / ".env")
 load_dotenv(PROJECT_ROOT / "database" / ".env")
+
+# Streamlit Community Cloud stores deployment variables in st.secrets rather
+# than the process environment. Bridge scalar secrets for existing config code.
+try:
+    for secret_name, secret_value in st.secrets.items():
+        if isinstance(secret_value, (str, int, float, bool)):
+            os.environ.setdefault(secret_name, str(secret_value))
+except Exception:
+    # Local runs may not have a Streamlit secrets file configured.
+    pass
 
 # -------------------------------------------------------------------
 # Configuration
