@@ -3,6 +3,7 @@ import re
 import json
 import sys
 import time
+import ssl
 from pathlib import Path
 from datetime import date, timedelta, datetime
 
@@ -92,19 +93,25 @@ def get_engine():
             "Set DB_USER, DB_PASSWORD, DB_HOST, and DB_NAME in your project .env file before starting Streamlit."
         )
 
-    try:
-        from database.database import engine as shared_engine
-        return shared_engine
-    except Exception:
-        url = URL.create(
-            drivername="mysql+pymysql",
-            username=DB_USER,
-            password=DB_PASSWORD,
-            host=DB_HOST,
-            port=int(DB_PORT),
-            database=DB_NAME,
-        )
-        return create_engine(url, pool_pre_ping=True, pool_recycle=1800)
+    url = URL.create(
+        drivername="mysql+pymysql",
+        username=DB_USER,
+        password=DB_PASSWORD,
+        host=DB_HOST,
+        port=int(DB_PORT),
+        database=DB_NAME,
+    )
+    is_local_database = DB_HOST.lower() in {"localhost", "127.0.0.1", "::1"}
+    ssl_setting = os.getenv("DB_SSL", "false" if is_local_database else "true").lower()
+    connect_args = {}
+    if ssl_setting in {"1", "true", "yes", "on"}:
+        connect_args["ssl"] = ssl.create_default_context()
+    return create_engine(
+        url,
+        connect_args=connect_args,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+    )
 
 
 @st.cache_resource
