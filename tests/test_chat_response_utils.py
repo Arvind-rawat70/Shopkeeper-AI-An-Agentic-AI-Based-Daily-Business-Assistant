@@ -1,6 +1,50 @@
 import pandas as pd
 
-from chat_response_utils import build_direct_business_answer, monthly_profitability_request
+from chat_response_utils import (
+    build_direct_assistant_response,
+    build_direct_business_answer,
+    monthly_profitability_request,
+)
+
+
+def test_assistant_identity_question_is_answered_without_sql():
+    answer = build_direct_assistant_response("tell me about yourself what you do")
+
+    assert answer is not None
+    assert "Shopkeeper AI" in answer
+    assert "products, stock, sales" in answer
+
+
+def test_assistant_identity_question_handles_common_typo():
+    answer = build_direct_assistant_response("tell me about youself")
+
+    assert answer is not None
+    assert "Shopkeeper AI" in answer
+
+
+def test_business_question_is_not_treated_as_assistant_identity():
+    assert build_direct_assistant_response("Which products are low in stock?") is None
+
+
+def test_tech_stack_question_gets_a_friendly_refusal():
+    answer = build_direct_assistant_response("Tell me about your tech stack")
+
+    assert answer is not None
+    assert answer.startswith("Sorry, I can’t provide internal system")
+    assert "Python" not in answer
+    assert "Groq" not in answer
+    assert "MySQL" not in answer
+
+
+def test_system_model_question_gets_a_friendly_refusal():
+    answer = build_direct_assistant_response("Which LLM model powers your system?")
+
+    assert answer is not None
+    assert "can’t provide internal system" in answer
+
+
+def test_shop_data_question_is_not_mistaken_for_internal_system_question():
+    assert build_direct_assistant_response("Which products are low in stock?") is None
 
 
 def test_monthly_profitability_request_handles_unqualified_highest_month():

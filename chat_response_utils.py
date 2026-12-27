@@ -3,6 +3,49 @@ import re
 import pandas as pd
 
 
+def build_direct_assistant_response(question: str) -> str | None:
+    """Handle assistant identity and safely decline internal-system questions."""
+    normalized_question = re.sub(r"\s+", " ", question.lower()).strip()
+    normalized_question = re.sub(r"\byouself\b", "yourself", normalized_question)
+
+    internal_system_patterns = (
+        r"\btech(?:nology)? stack\b",
+        r"\bwhat (?:technologies|technology|programming language|frameworks?)\b",
+        r"\b(which|what)\b.{0,40}\b(model|llm|database|server|api|provider|tools?|frameworks?|programming language)\b",
+        r"\bwhat is (?:this|the project|your system) built with\b",
+        r"\bhow (?:was|is) (?:this|the project|your system) built\b",
+        r"\bwhat (?:tools?|frameworks?|programming languages?)\b.{0,40}\b(used|use|using|built|run|power)\b",
+        r"\b(system|software|application|app|backend|architecture|infrastructure)\b.{0,40}\b(details|design|work|built|implemented|configured|run|powered)\b",
+        r"\b(model|llm|database|server|api|provider)\b.{0,30}\b(which|what|name|used|use|running|powered)\b",
+        r"\b(system prompt|source code|internal configuration|environment variables|credentials|api key)\b",
+    )
+    if any(re.search(pattern, normalized_question) for pattern in internal_system_patterns):
+        return (
+            "Sorry, I can’t provide internal system, implementation, or configuration details. "
+            "I can help with questions about your shop’s products, stock, sales, "
+            "suppliers, expenses, or profit."
+        )
+
+    identity_patterns = (
+        r"\bwho are you\b",
+        r"\bwhat are you\b",
+        r"\btell me about (yourself|you)\b",
+        r"\bwhat do you do\b",
+        r"\bwhat can you do\b",
+        r"\bhow can you help\b",
+    )
+    if not any(re.search(pattern, normalized_question) for pattern in identity_patterns):
+        return None
+
+    return (
+        "I’m Shopkeeper AI, a business assistant for retail shops. I can look up "
+        "products, stock, sales, suppliers, and expenses from the shop’s stored "
+        "data, and help summarize business performance. Demand forecasting is "
+        "experimental, so I won’t treat its estimates as reliable until the "
+        "real-store data has been validated."
+    )
+
+
 def monthly_profitability_request(question: str) -> tuple[str, int | None] | None:
     """Recognize monthly profit ranking questions and their optional year."""
     normalized_question = re.sub(r"\s+", " ", question.lower()).strip()
