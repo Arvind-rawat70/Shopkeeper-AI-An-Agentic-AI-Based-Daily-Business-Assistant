@@ -27,13 +27,13 @@ try:
     from chat_response_utils import (
         build_direct_assistant_response,
         build_direct_business_answer,
-        direct_business_query_kind,
         monthly_profitability_request,
     )
     from backend.database.prompts.chat_prompts import (
         make_business_answer_prompt,
         make_sql_prompt as build_sql_prompt,
     )
+    from backend.database.chat_queries import build_common_shop_query
 except ImportError:
     # Streamlit deployments can occasionally start from an incomplete/stale
     # checkout. Keep the UI bootable if the root-level helper module is absent.
@@ -90,21 +90,7 @@ except ImportError:
             )
         return None
 
-    def direct_business_query_kind(question: str):
-        normalized_question = re.sub(r"\s+", " ", question.lower()).strip().replace("’", "'")
-        if any(re.search(pattern, normalized_question) for pattern in (
-            r"\blow[- ]stock\b",
-            r"\blow in stock\b",
-            r"\bproducts? with (?:low|limited) stock\b",
-            r"\bstock (?:is )?below (?:the )?(?:threshold|10)\b",
-        )):
-            return "low_stock"
-        if any(re.search(pattern, normalized_question) for pattern in (
-            r"\btoday'?s (?:sales|transactions?)\b",
-            r"\b(?:sales|transactions?) (?:for |from )?today\b",
-            r"\bwhat (?:were|are) (?:the )?(?:sales|transactions?) today\b",
-        )):
-            return "today_sales"
+    def build_common_shop_query(question: str):
         return None
 
     def build_sql_prompt(question: str):
@@ -324,49 +310,75 @@ def ask_business_question(question):
     if direct_assistant_answer:
         return direct_assistant_answer, None, None
 
-    direct_query_kind = direct_business_query_kind(question)
-    if direct_query_kind == "low_stock":
-        sql = """
-SELECT product_id, name, category, stock_quantity
-FROM products
-WHERE stock_quantity <= 10
-ORDER BY stock_quantity ASC, name ASC
-LIMIT 200
-"""
+    common_query = build_common_shop_query(question)
+    if common_query:
+        query_kind, sql = common_query
         sql = validate_readonly_sql(sql)
         result_df = read_df(sql)
-        if result_df.empty:
-            answer = "Good news—no products are at or below the low-stock threshold of 10 units."
-        else:
-            items = ", ".join(
-                f"{row['name']} ({int(row['stock_quantity'])} units)"
-                for _, row in result_df.iterrows()
-            )
-            answer = f"I found {len(result_df)} low-stock product(s) at or below 10 units: {items}."
-        return answer, sql, result_df
 
-    if direct_query_kind == "today_sales":
-        sql = """
-SELECT s.sale_id, p.name AS product_name, s.quantity, s.sale_price,
-       (s.quantity * s.sale_price) AS sale_total, s.sale_date
-FROM sales s
-JOIN products p ON p.product_id = s.product_id
-WHERE DATE(s.sale_date) = CURDATE()
-ORDER BY s.sale_date, s.sale_id
-LIMIT 200
-"""
-        sql = validate_readonly_sql(sql)
-        result_df = read_df(sql)
-        if result_df.empty:
-            answer = "I couldn't find any sales recorded for today in the available data."
-        else:
-            total_revenue = pd.to_numeric(result_df["sale_total"], errors="coerce").fillna(0).sum()
-            total_units = pd.to_numeric(result_df["quantity"], errors="coerce").fillna(0).sum()
+        if query_kind == "low_stock":
+            if result_df.empty:
+                answer = "Good news—no products are at or below the low-stock threshold of 10 units."
+            else:
+                items = ", ".join(
+                    f"{row['name']} ({int(row['stock_quantity'])} units)"
+                    for _, row in result_df.iterrows()
+                )
+                answer = f"I found {len(result_df)} low-stock product(s) at or below 10 units: {items}."
+            return answer, sql, result_df
+
+        if query_kind == "today_sales":
+            if result_df.empty:
+                answer = "I couldn't find any sales recorded for today in the available data."
+            else:
+                total_revenue = pd.to_numeric(result_df["sale_total"], errors="coerce").fillna(0).sum()
+                total_units = pd.to_numeric(result_df["quantity"], errors="coerce").fillna(0).sum()
+                answer = (
+                    f"You have {len(result_df)} sale record(s) today, covering "
+                    f"{int(total_units)} unit(s) and {money(total_revenue)} in recorded sales."
+                )
+            return answer, sql, result_df
+
+        if query_kind == "supplier_mapping":
+            assigned = int(result_df["supplier_name"].notna().sum()) if not result_df.empty else 0
             answer = (
-                f"You have {len(result_df)} sale record(s) today, covering "
-                f"{int(total_units)} unit(s) and {money(total_revenue)} in recorded sales."
+                f"Here are the supplier details for {assigned} of {len(result_df)} products. "
+                "Products without a listed supplier are marked as unavailable in the table."
+                if assigned
+                else "I couldn't find supplier details for the products in the available data."
             )
-        return answer, sql, result_df
+            return answer, sql, result_df
+
+        if query_kind == "top_sellers":
+            if result_df.empty:
+                answer = "I couldn't find sales records to identify top-selling products in the available data."
+            else:
+                top = result_df.iloc[0]
+                answer = (
+                    f"The top-selling product in the returned results is {top['product_name']}, "
+                    f"with {int(top['units_sold'])} units sold. The table shows the full ranking."
+                )
+            return answer, sql, result_df
+
+        if query_kind == "monthly_expenses":
+            if result_df.empty:
+                answer = "I couldn't find any expense records for this month in the available data."
+            else:
+                total_expenses = pd.to_numeric(result_df["amount"], errors="coerce").fillna(0).sum()
+                answer = (
+                    f"I found {len(result_df)} expense record(s) this month, "
+                    f"totaling {money(total_expenses)}."
+                )
+            return answer, sql, result_df
+
+        if query_kind == "monthly_profit":
+            row = result_df.iloc[0]
+            answer = (
+                f"Your estimated net profit this month is {money(row['estimated_net_profit'])}. "
+                f"That includes {money(row['revenue'])} in revenue, "
+                f"{money(row['product_cost'])} in product costs, and {money(row['expenses'])} in expenses."
+            )
+            return answer, sql, result_df
 
     llm = get_llm()
     try:
@@ -825,19 +837,51 @@ with st.sidebar:
                 }
             )
         except Exception as exc:
+            exception_module = exc.__class__.__module__.lower()
+            exception_name = exc.__class__.__name__.lower()
+            if "sqlalchemy" in exception_module or any(
+                marker in exception_name for marker in ("operationalerror", "databaseerror", "programmingerror")
+            ):
+                failure_message = (
+                    "I couldn't read the shop data from the database. Please try again; "
+                    "if this continues, the database query or connection needs attention."
+                )
+            elif any(marker in exception_module for marker in ("groq", "openai", "httpx")):
+                failure_message = (
+                    "The AI query service is temporarily unavailable. Please retry shortly, "
+                    "or try one of the standard shop questions shown below."
+                )
+            elif isinstance(exc, ValueError):
+                failure_message = (
+                    "I couldn't safely interpret that shop-data request. Please rephrase it "
+                    "or ask about products, stock, suppliers, sales, expenses, or profit."
+                )
+            else:
+                failure_message = (
+                    "I couldn't complete that request because of an unexpected processing issue. "
+                    "Please try again or ask a supported shop-data question."
+                )
             st.session_state.chat_history.append(
                 {
                     "role": "assistant",
-                    "content": (
-                        "Sorry, I couldn't complete that right now. Please try again, or "
-                        "ask about products, stock, sales, suppliers, expenses, or profit."
-                    ),
+                    "content": failure_message,
                     "sql": None,
                     "data": None,
                 }
             )
             try:
-                write_log(datetime.utcnow().isoformat(), "ERROR", "ui_error", f"DB/LLM error: {exc}", {"source": "ui"})
+                write_log(
+                    datetime.utcnow().isoformat(),
+                    "ERROR",
+                    "ui_error",
+                    f"Chat request failed: {exc}",
+                    {
+                        "source": "ui",
+                        "exception_type": exc.__class__.__name__,
+                        "exception_module": exc.__class__.__module__,
+                        "query": question,
+                    },
+                )
             except Exception:
                 pass
         st.rerun()
