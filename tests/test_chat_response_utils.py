@@ -3,6 +3,7 @@ import pandas as pd
 from chat_response_utils import (
     build_direct_assistant_response,
     build_direct_business_answer,
+    direct_business_query_kind,
     monthly_profitability_request,
 )
 
@@ -45,6 +46,18 @@ def test_system_model_question_gets_a_friendly_refusal():
 
 def test_shop_data_question_is_not_mistaken_for_internal_system_question():
     assert build_direct_assistant_response("Which products are low in stock?") is None
+
+
+def test_low_stock_question_uses_deterministic_database_query():
+    assert direct_business_query_kind("Which products are low in stock?") == "low_stock"
+
+
+def test_todays_sales_question_uses_deterministic_database_query():
+    assert direct_business_query_kind("What were today's sales?") == "today_sales"
+
+
+def test_unrecognized_question_is_not_forced_to_direct_query():
+    assert direct_business_query_kind("Compare sales and stock trends for this quarter") is None
 
 
 def test_monthly_profitability_request_handles_unqualified_highest_month():

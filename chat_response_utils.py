@@ -46,6 +46,31 @@ def build_direct_assistant_response(question: str) -> str | None:
     )
 
 
+def direct_business_query_kind(question: str) -> str | None:
+    """Identify common shop-data queries that can use deterministic SQL."""
+    normalized_question = re.sub(r"\s+", " ", question.lower()).strip()
+    normalized_question = normalized_question.replace("’", "'")
+
+    low_stock_patterns = (
+        r"\blow[- ]stock\b",
+        r"\blow in stock\b",
+        r"\bproducts? with (?:low|limited) stock\b",
+        r"\bstock (?:is )?below (?:the )?(?:threshold|10)\b",
+    )
+    if any(re.search(pattern, normalized_question) for pattern in low_stock_patterns):
+        return "low_stock"
+
+    today_sales_patterns = (
+        r"\btoday'?s (?:sales|transactions?)\b",
+        r"\b(?:sales|transactions?) (?:for |from )?today\b",
+        r"\bwhat (?:were|are) (?:the )?(?:sales|transactions?) today\b",
+    )
+    if any(re.search(pattern, normalized_question) for pattern in today_sales_patterns):
+        return "today_sales"
+
+    return None
+
+
 def monthly_profitability_request(question: str) -> tuple[str, int | None] | None:
     """Recognize monthly profit ranking questions and their optional year."""
     normalized_question = re.sub(r"\s+", " ", question.lower()).strip()

@@ -27,6 +27,7 @@ try:
     from chat_response_utils import (
         build_direct_assistant_response,
         build_direct_business_answer,
+        direct_business_query_kind,
         monthly_profitability_request,
     )
     from backend.database.prompts.chat_prompts import (
@@ -87,6 +88,23 @@ except ImportError:
                 "experimental, so I won’t treat its estimates as reliable until the "
                 "real-store data has been validated."
             )
+        return None
+
+    def direct_business_query_kind(question: str):
+        normalized_question = re.sub(r"\s+", " ", question.lower()).strip().replace("’", "'")
+        if any(re.search(pattern, normalized_question) for pattern in (
+            r"\blow[- ]stock\b",
+            r"\blow in stock\b",
+            r"\bproducts? with (?:low|limited) stock\b",
+            r"\bstock (?:is )?below (?:the )?(?:threshold|10)\b",
+        )):
+            return "low_stock"
+        if any(re.search(pattern, normalized_question) for pattern in (
+            r"\btoday'?s (?:sales|transactions?)\b",
+            r"\b(?:sales|transactions?) (?:for |from )?today\b",
+            r"\bwhat (?:were|are) (?:the )?(?:sales|transactions?) today\b",
+        )):
+            return "today_sales"
         return None
 
     def build_sql_prompt(question: str):
@@ -305,6 +323,50 @@ def ask_business_question(question):
     direct_assistant_answer = build_direct_assistant_response(question)
     if direct_assistant_answer:
         return direct_assistant_answer, None, None
+
+    direct_query_kind = direct_business_query_kind(question)
+    if direct_query_kind == "low_stock":
+        sql = """
+SELECT product_id, name, category, stock_quantity
+FROM products
+WHERE stock_quantity <= 10
+ORDER BY stock_quantity ASC, name ASC
+LIMIT 200
+"""
+        sql = validate_readonly_sql(sql)
+        result_df = read_df(sql)
+        if result_df.empty:
+            answer = "Good news—no products are at or below the low-stock threshold of 10 units."
+        else:
+            items = ", ".join(
+                f"{row['name']} ({int(row['stock_quantity'])} units)"
+                for _, row in result_df.iterrows()
+            )
+            answer = f"I found {len(result_df)} low-stock product(s) at or below 10 units: {items}."
+        return answer, sql, result_df
+
+    if direct_query_kind == "today_sales":
+        sql = """
+SELECT s.sale_id, p.name AS product_name, s.quantity, s.sale_price,
+       (s.quantity * s.sale_price) AS sale_total, s.sale_date
+FROM sales s
+JOIN products p ON p.product_id = s.product_id
+WHERE DATE(s.sale_date) = CURDATE()
+ORDER BY s.sale_date, s.sale_id
+LIMIT 200
+"""
+        sql = validate_readonly_sql(sql)
+        result_df = read_df(sql)
+        if result_df.empty:
+            answer = "I couldn't find any sales recorded for today in the available data."
+        else:
+            total_revenue = pd.to_numeric(result_df["sale_total"], errors="coerce").fillna(0).sum()
+            total_units = pd.to_numeric(result_df["quantity"], errors="coerce").fillna(0).sum()
+            answer = (
+                f"You have {len(result_df)} sale record(s) today, covering "
+                f"{int(total_units)} unit(s) and {money(total_revenue)} in recorded sales."
+            )
+        return answer, sql, result_df
 
     llm = get_llm()
     try:
