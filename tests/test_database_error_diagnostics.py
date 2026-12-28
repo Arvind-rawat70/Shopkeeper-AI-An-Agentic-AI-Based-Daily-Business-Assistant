@@ -37,6 +37,20 @@ def test_network_error_points_to_host_port_and_allowlist():
     assert "allowlists" in message
 
 
+def test_select_permission_error_points_to_table_grants():
+    message = database_error_guidance(FakeDatabaseError(1142))
+
+    assert "lacks permission" in message
+    assert "SELECT" in message
+
+
+def test_unclassified_mysql_error_includes_safe_numeric_code():
+    message = database_error_guidance(FakeDatabaseError(1040))
+
+    assert "MySQL error code: 1040" in message
+    assert "simulated database error" not in message
+
+
 def test_unknown_database_error_does_not_echo_driver_message():
     message = database_error_guidance(FakeDatabaseError(1049, "sensitive server detail"))
 

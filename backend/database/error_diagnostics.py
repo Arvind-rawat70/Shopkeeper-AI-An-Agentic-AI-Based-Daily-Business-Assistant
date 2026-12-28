@@ -12,6 +12,11 @@ def database_error_guidance(exc: Exception) -> str:
             "The database rejected the configured login. Check DB_USER and DB_PASSWORD, "
             "and confirm that this user has access to the selected database."
         )
+    if code in {1142, 1143}:
+        return (
+            "The database login succeeded, but it lacks permission to read a required "
+            "table. Grant this DB_USER SELECT access to the shop tables."
+        )
     if code == 1049:
         return (
             "The database server was reached, but the selected database does not exist "
@@ -37,8 +42,10 @@ def database_error_guidance(exc: Exception) -> str:
             "The database TLS connection failed. Check the provider's TLS requirements "
             "and the app's DB_SSL setting."
         )
-    return (
+    guidance = (
         "The database request failed. Check DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, "
         "DB_NAME, DB_SSL, and the database user's access to the required tables. "
-        "See the deployment logs for the database error code."
     )
+    if code is not None:
+        return f"{guidance} MySQL error code: {code}. Share this code (not credentials) for diagnosis."
+    return f"{guidance} Driver error type: {original.__class__.__name__}. Share this type (not credentials) for diagnosis."
