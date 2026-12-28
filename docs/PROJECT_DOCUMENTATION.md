@@ -132,6 +132,12 @@ GROQ_MODEL=openai/gpt-oss-120b
 SHOPKEEPER_API_URL=http://127.0.0.1:8000
 ```
 
+For a deployed Streamlit app, configure these values in the hosting platform's
+secrets/settings instead of relying on the local `.env` file. Set `DB_NAME` to
+the actual database schema (the default schema for this project is
+`shopkeeper_ai`) and restart or redeploy the app after changing database
+settings. Keep real credentials in the host's secret store; do not commit them.
+
 ## 16. Notifications (Email)
 
 The project can send scheduled business summaries by email using Gmail SMTP. The implementation uses `email_service.py` to build and send messages, helper scripts under `tools/` for testing and manual sends, and an APScheduler-based scheduler for automation.
