@@ -23,6 +23,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.database.error_diagnostics import database_error_guidance
+
 try:
     from chat_response_utils import (
         build_direct_assistant_response,
@@ -842,10 +844,7 @@ with st.sidebar:
             if "sqlalchemy" in exception_module or any(
                 marker in exception_name for marker in ("operationalerror", "databaseerror", "programmingerror")
             ):
-                failure_message = (
-                    "I couldn't read the shop data from the database. Please try again; "
-                    "if this continues, the database query or connection needs attention."
-                )
+                failure_message = database_error_guidance(exc)
             elif any(marker in exception_module for marker in ("groq", "openai", "httpx")):
                 failure_message = (
                     "The AI query service is temporarily unavailable. Please retry shortly, "
