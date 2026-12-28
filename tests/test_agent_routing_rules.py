@@ -23,6 +23,15 @@ def test_routes_clear_restock_request_without_llm_call():
     assert llm.calls == 0
 
 
+def test_routes_order_draft_request_to_recommendation_agent():
+    llm = FakeLLM()
+
+    result = route_to_specialist(llm, [HumanMessage(content="Make an order based on sales and stock")])
+
+    assert result == "recommendation"
+    assert llm.calls == 0
+
+
 def test_routes_clear_low_stock_request_to_inventory_without_llm_call():
     llm = FakeLLM()
 

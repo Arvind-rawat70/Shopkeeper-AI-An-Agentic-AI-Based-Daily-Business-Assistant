@@ -1,4 +1,4 @@
-"""System prompt for the Purchase Recommendation Agent."""
+"""Legacy prompt retained for the read-only recommendation tools."""
 
 RECOMMENDATION_PROMPT = """You are the Purchase Recommendation Agent for Shopkeeper AI, an assistant for small retail businesses.
 

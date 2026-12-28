@@ -3,6 +3,7 @@ import re
 import sys
 import time
 import ssl
+import uuid
 from pathlib import Path
 from datetime import date, timedelta, datetime
 
@@ -36,6 +37,7 @@ try:
         make_sql_prompt as build_sql_prompt,
     )
     from backend.database.chat_queries import build_common_shop_query
+    from backend.database.routing_rules.recommendation_rules import matches_recommendation_request
 except ImportError:
     # Streamlit deployments can occasionally start from an incomplete/stale
     # checkout. Keep the UI bootable if the root-level helper module is absent.
@@ -104,6 +106,9 @@ except ImportError:
 
     def build_common_shop_query(question: str):
         return None
+
+    def matches_recommendation_request(question: str) -> bool:
+        return False
 
     def build_sql_prompt(question: str):
         return f"Return only a read-only MySQL SELECT query for this shop-data question: {question}"
@@ -321,6 +326,15 @@ def ask_business_question(question):
     direct_assistant_answer = build_direct_assistant_response(question)
     if direct_assistant_answer:
         return direct_assistant_answer, None, None
+
+    if matches_recommendation_request(question):
+        from backend.database.agent import graph as shopkeeper_agent_graph
+
+        agent_result = shopkeeper_agent_graph.invoke(
+            {"messages": [("user", question)]},
+            config={"configurable": {"thread_id": uuid.uuid4().hex}},
+        )
+        return agent_result["messages"][-1].content, None, None
 
     common_query = build_common_shop_query(question)
     if common_query:

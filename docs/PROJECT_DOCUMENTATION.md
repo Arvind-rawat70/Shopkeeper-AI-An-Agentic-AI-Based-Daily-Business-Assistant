@@ -60,6 +60,16 @@ The agent exposes database actions such as:
 
 This makes the assistant capable of handling operational and reporting questions in natural language.
 
+Restock requests are handled by a coordinated workflow: the Inventory Agent
+collects the current catalog and the Sales Agent collects the recent sales
+window in parallel; a deterministic decision node combines their evidence into
+a reviewable purchase-order draft. By default, the policy targets 14 days of
+cover based on the last 30 calendar days of observed sales. Configure
+`RESTOCK_TARGET_COVER_DAYS` and `RESTOCK_SALES_WINDOW_DAYS` to change those
+assumptions. Products without positive sales in the window are excluded. The
+workflow does not place supplier orders or modify stock; a person must review
+and approve the draft.
+
 ### 3.2 SQL-safe business dashboard
 
 The Streamlit UI in [ui/app.py](../ui/app.py) provides a business-friendly interface to:
