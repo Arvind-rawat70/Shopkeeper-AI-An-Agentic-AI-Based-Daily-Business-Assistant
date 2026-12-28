@@ -1,7 +1,6 @@
 from pathlib import Path
 import sys
 from dotenv import load_dotenv
-import os
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]

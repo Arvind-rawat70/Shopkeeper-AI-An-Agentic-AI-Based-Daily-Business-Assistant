@@ -8,7 +8,15 @@ dependencies = [
 	"numpy",
 	"pandas",
 	"python-dotenv",
-	"scikit-learn",
+	"scikit-learn==1.7.2",
 	"SQLAlchemy",
 	"PyMySQL",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "backend"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E402"]

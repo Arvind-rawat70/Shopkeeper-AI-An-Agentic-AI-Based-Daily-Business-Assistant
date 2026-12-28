@@ -1,6 +1,5 @@
 import os
 import re
-import json
 import sys
 import time
 import ssl
@@ -30,6 +29,7 @@ try:
         build_direct_assistant_response,
         build_direct_business_answer,
         monthly_profitability_request,
+        model_item_id_for_product,
     )
     from backend.database.prompts.chat_prompts import (
         make_business_answer_prompt,
@@ -39,6 +39,16 @@ try:
 except ImportError:
     # Streamlit deployments can occasionally start from an incomplete/stale
     # checkout. Keep the UI bootable if the root-level helper module is absent.
+    def model_item_id_for_product(product_id, mapping: str) -> str:
+        product_key = str(product_id).strip()
+        for pair in mapping.split(";"):
+            if ":" not in pair:
+                continue
+            mapped_product_id, item_id = pair.split(":", 1)
+            if product_key == mapped_product_id.strip() and item_id.strip():
+                return item_id.strip()
+        return product_key
+
     def monthly_profitability_request(question: str):
         normalized_question = re.sub(r"\s+", " ", question.lower()).strip()
         if "month" not in normalized_question or not re.search(r"\bprofit(?:able)?\b", normalized_question):
@@ -469,7 +479,7 @@ LIMIT 1
     if asks_lowest_profitable_month:
         year_match = re.search(r"20\d{2}", q)
         year = int(year_match.group(0))
-        sql = f"""
+        sql = """
 WITH monthly_sales AS (
     SELECT
         YEAR(s.sale_date) AS sales_year,
@@ -1226,16 +1236,9 @@ with tab_forecast:
         # The M5 model may expect item IDs such as HOBBIES_1_001.
         # This override lets the user map a MySQL product to the model's training ID.
         default_model_item_id = os.getenv("MODEL_ITEM_ID_MAP", "").strip()
-        if default_model_item_id:
-            mapped_value = next(
-                (value.strip() for pair in default_model_item_id.split(";") if ":" in pair and str(selected["product_id"]).strip() == pair.split(":", 1)[0].strip()),
-                "",
-            )
-        else:
-            mapped_value = str(selected["product_id"])
-
-        if not mapped_value:
-            mapped_value = str(selected["product_id"])
+        mapped_value = model_item_id_for_product(
+            selected["product_id"], default_model_item_id
+        )
 
         model_item_id = st.text_input(
             "Model item_id",

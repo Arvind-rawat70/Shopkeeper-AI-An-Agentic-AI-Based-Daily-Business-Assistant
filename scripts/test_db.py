@@ -95,7 +95,7 @@ def main():
     print("\nAttempting SQLAlchemy connect() (will not print secrets)...")
     try:
         engine = create_engine(db_url, pool_pre_ping=True)
-        with engine.connect() as conn:
+        with engine.connect():
             print("SQLAlchemy: connection successful")
     except SQLAlchemyError as e:
         print(f"SQLAlchemy error: {type(e).__name__}: {e}")

@@ -3,6 +3,18 @@ import re
 import pandas as pd
 
 
+def model_item_id_for_product(product_id, mapping: str) -> str:
+    """Return a mapped forecasting item ID, or the product ID as a fallback."""
+    product_key = str(product_id).strip()
+    for pair in mapping.split(";"):
+        if ":" not in pair:
+            continue
+        mapped_product_id, item_id = pair.split(":", 1)
+        if product_key == mapped_product_id.strip() and item_id.strip():
+            return item_id.strip()
+    return product_key
+
+
 def build_direct_assistant_response(question: str) -> str | None:
     """Handle assistant identity and safely decline internal-system questions."""
     normalized_question = re.sub(r"\s+", " ", question.lower()).strip()

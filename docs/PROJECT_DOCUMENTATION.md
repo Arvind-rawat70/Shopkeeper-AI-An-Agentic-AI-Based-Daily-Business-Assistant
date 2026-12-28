@@ -138,6 +138,26 @@ the actual database schema (the default schema for this project is
 `shopkeeper_ai`) and restart or redeploy the app after changing database
 settings. Keep real credentials in the host's secret store; do not commit them.
 
+### 5.2 Validate changes before production
+
+Install the development dependencies, then run these checks locally before
+opening a pull request:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m ruff check .
+python -m pytest -q
+python -m streamlit run ui/app.py
+```
+
+The GitHub Actions workflow runs Ruff and the complete pytest suite on pull
+requests and pushes to `main`. Tests use fixtures/mocks and do not require
+production database credentials. Before allowing direct deployment from
+`main`, configure GitHub branch protection to require the **Ruff and tests**
+status check; hosting-provider auto-deploy settings are separate and must be
+configured to deploy only after the protected branch is updated. Smoke-test the
+deployed app with a read-only shop query after deployment.
+
 ## 16. Notifications (Email)
 
 The project can send scheduled business summaries by email using Gmail SMTP. The implementation uses `email_service.py` to build and send messages, helper scripts under `tools/` for testing and manual sends, and an APScheduler-based scheduler for automation.

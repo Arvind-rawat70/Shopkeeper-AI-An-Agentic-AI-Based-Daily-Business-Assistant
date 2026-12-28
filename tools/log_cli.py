@@ -27,5 +27,5 @@ if args.write:
 
 if args.read:
     logs = read_logs(args.limit)
-    for l in logs:
-        print(l)
+    for log_entry in logs:
+        print(log_entry)

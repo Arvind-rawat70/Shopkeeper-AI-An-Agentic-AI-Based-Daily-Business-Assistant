@@ -5,6 +5,7 @@ from chat_response_utils import (
     build_direct_business_answer,
     direct_business_query_kind,
     monthly_profitability_request,
+    model_item_id_for_product,
 )
 
 
@@ -74,6 +75,14 @@ def test_monthly_profitability_request_ignores_non_ranking_question():
 
 def test_monthly_profitability_request_preserves_lowest_revenue_special_case():
     assert monthly_profitability_request("Which month had the lowest sales and profit in 2025?") is None
+
+
+def test_forecast_item_id_uses_mapping_for_selected_product():
+    assert model_item_id_for_product(56, "12:ITEM_A;56:HOBBIES_1_001") == "HOBBIES_1_001"
+
+
+def test_forecast_item_id_falls_back_when_no_mapping_exists():
+    assert model_item_id_for_product(56, "12:ITEM_A") == "56"
 
 
 def test_low_stock_name_question_returns_only_targeted_result():

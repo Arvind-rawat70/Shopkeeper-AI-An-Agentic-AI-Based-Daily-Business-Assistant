@@ -17,7 +17,7 @@ langgraph
 langchain-groq
 langchain-ollama
 
-scikit-learn
+scikit-learn==1.7.2
 
 streamlit
 fastapi
