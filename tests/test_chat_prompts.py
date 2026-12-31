@@ -1,7 +1,27 @@
+from chat_response_utils import build_direct_assistant_response
+
 from backend.database.prompts.chat_prompts import (
     make_business_answer_prompt,
     make_sql_prompt,
 )
+
+
+def test_creator_identity_answer_includes_profile_links():
+    answer = build_direct_assistant_response("Who made you?")
+
+    assert answer is not None
+    assert "Arvind Rawat" in answer
+    assert "https://www.linkedin.com/in/arvind-rawat-27048b2b5/" in answer
+    assert "https://github.com/Arvind-rawat70" in answer
+
+
+def test_who_made_it_identity_answer_includes_creator():
+    answer = build_direct_assistant_response("Who made it?")
+
+    assert answer is not None
+    assert "Arvind Rawat" in answer
+    assert "LinkedIn" in answer
+    assert "GitHub" in answer
 
 
 def test_sql_prompt_is_structured_and_keeps_read_only_constraints():

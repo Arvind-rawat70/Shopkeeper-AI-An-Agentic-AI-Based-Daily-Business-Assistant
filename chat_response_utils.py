@@ -38,6 +38,19 @@ def build_direct_assistant_response(question: str) -> str | None:
             "suppliers, expenses, or profit."
         )
 
+    creator_patterns = (
+        r"\bwho (?:made|created|built|developed|designed) (?:you|it|this|the app|the project|shopkeeper ai)\b",
+        r"\b(?:who is|tell me) (?:the )?(?:creator|developer|owner|author|maker) (?:of )?(?:you|it|this|the app|the project|shopkeeper ai)\b",
+        r"\bwho (?:owns|is behind) (?:it|this|the app|the project|shopkeeper ai)\b",
+        r"\b(?:made|created|developed|built) by (?:who|whom)\b",
+    )
+    if any(re.search(pattern, normalized_question) for pattern in creator_patterns):
+        return (
+            "I was created by **Arvind Rawat**.\n\n"
+            "LinkedIn: https://www.linkedin.com/in/arvind-rawat-27048b2b5/\n"
+            "GitHub: https://github.com/Arvind-rawat70"
+        )
+
     identity_patterns = (
         r"\bwho are you\b",
         r"\bwhat are you\b",

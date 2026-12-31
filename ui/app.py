@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
 from langchain_groq import ChatGroq
+from langsmith import traceable
 import sqlglot
 from sqlglot import exp
 
@@ -37,7 +38,7 @@ try:
         make_sql_prompt as build_sql_prompt,
     )
     from backend.database.chat_queries import build_common_shop_query
-    from backend.database.routing_rules.recommendation_rules import matches_recommendation_request
+    from backend.database.routing_rules import classify_request
 except ImportError:
     # Streamlit deployments can occasionally start from an incomplete/stale
     # checkout. Keep the UI bootable if the root-level helper module is absent.
@@ -86,6 +87,19 @@ except ImportError:
                 "I can help with questions about your shop’s products, stock, sales, "
                 "suppliers, expenses, or profit."
             )
+        creator_patterns = (
+            r"\bwho (?:made|created|built|developed|designed) (?:you|it|this|the app|the project|shopkeeper ai)\b",
+            r"\b(?:who is|tell me) (?:the )?(?:creator|developer|owner|author|maker) (?:of )?(?:you|it|this|the app|the project|shopkeeper ai)\b",
+            r"\bwho (?:owns|is behind) (?:it|this|the app|the project|shopkeeper ai)\b",
+            r"\b(?:made|created|developed|built) by (?:who|whom)\b",
+        )
+        if any(re.search(pattern, normalized_question) for pattern in creator_patterns):
+            return (
+                "I was created by **Arvind Rawat**.\n\n"
+                "LinkedIn: https://www.linkedin.com/in/arvind-rawat-27048b2b5/\n"
+                "GitHub: https://github.com/Arvind-rawat70"
+            )
+
         identity_patterns = (
             r"\bwho are you\b",
             r"\bwhat are you\b",
@@ -107,8 +121,8 @@ except ImportError:
     def build_common_shop_query(question: str):
         return None
 
-    def matches_recommendation_request(question: str) -> bool:
-        return False
+    def classify_request(messages) -> str | None:
+        return None
 
     def build_sql_prompt(question: str):
         return f"Return only a read-only MySQL SELECT query for this shop-data question: {question}"
@@ -320,6 +334,23 @@ def validate_readonly_sql(sql):
     return sql
 
 
+def _trace_chat_inputs(inputs):
+    return {"question": inputs.get("question", "")}
+
+
+def _trace_chat_outputs(outputs):
+    answer = outputs[0] if isinstance(outputs, (tuple, list)) and outputs else outputs
+    return {"answer": str(answer)}
+
+
+@traceable(
+    name="Shopkeeper AI - Chat Request",
+    run_type="chain",
+    tags=["shopkeeper-ai", "streamlit", "chat-request"],
+    metadata={"interface": "streamlit"},
+    process_inputs=_trace_chat_inputs,
+    process_outputs=_trace_chat_outputs,
+)
 def ask_business_question(question):
     """Generate safe read-only SQL and return the matching rows as a DataFrame."""
     started_at = time.perf_counter()
@@ -327,12 +358,18 @@ def ask_business_question(question):
     if direct_assistant_answer:
         return direct_assistant_answer, None, None
 
-    if matches_recommendation_request(question):
+    specialist = classify_request([("user", question)])
+    if specialist in {"reorder", "recommendation"}:
         from backend.database.agent import graph as shopkeeper_agent_graph
 
         agent_result = shopkeeper_agent_graph.invoke(
             {"messages": [("user", question)]},
-            config={"configurable": {"thread_id": uuid.uuid4().hex}},
+            config={
+                "configurable": {"thread_id": uuid.uuid4().hex},
+                "run_name": "Shopkeeper AI - Streamlit",
+                "tags": ["shopkeeper-ai", "streamlit", specialist],
+                "metadata": {"interface": "streamlit", "specialist": specialist},
+            },
         )
         return agent_result["messages"][-1].content, None, None
 

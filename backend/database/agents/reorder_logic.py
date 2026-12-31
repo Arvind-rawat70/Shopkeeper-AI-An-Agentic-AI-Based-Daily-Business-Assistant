@@ -1,6 +1,6 @@
 """Deterministic reorder policy shared by the collaborating shop agents."""
 from math import ceil, isfinite
-from typing import Any
+from typing import Any, Callable
 
 
 def build_reorder_plan(
@@ -8,6 +8,7 @@ def build_reorder_plan(
     sales: list[dict[str, Any]],
     sales_window_days: int,
     target_cover_days: int,
+    supplier_reader: Callable[[int], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Build a reviewable purchase draft from observed sales and stock only."""
     if sales_window_days < 1 or target_cover_days < 1:
@@ -54,6 +55,18 @@ def build_reorder_plan(
         except (KeyError, TypeError, ValueError):
             unit_cost = None
 
+        supplier_name = None
+        supplier_contact = None
+        if supplier_reader is not None:
+            try:
+                suppliers = supplier_reader(int(product_key))
+                if suppliers:
+                    supplier_name = suppliers[0].get("name")
+                    supplier_contact = suppliers[0].get("contact")
+            except Exception:
+                supplier_name = None
+                supplier_contact = None
+
         line = {
             "product_id": product_key,
             "product_name": str(product.get("name") or f"Product {product_key}"),
@@ -63,6 +76,8 @@ def build_reorder_plan(
             "target_stock": target_stock,
             "order_quantity": order_quantity,
             "supplier_id": product.get("supplier_id"),
+            "supplier_name": supplier_name,
+            "supplier_contact": supplier_contact,
             "unit_cost": unit_cost,
             "estimated_line_cost": order_quantity * unit_cost if unit_cost is not None else None,
         }

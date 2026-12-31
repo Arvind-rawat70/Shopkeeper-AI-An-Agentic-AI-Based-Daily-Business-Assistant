@@ -1,5 +1,7 @@
 """Collaborative sales/inventory workflow for reviewable reorder drafts."""
 import os
+import re
+import calendar
 from datetime import date, timedelta
 from typing import Any, Callable
 
@@ -25,10 +27,54 @@ def _default_inventory_reader():
     return db.get_all_products()
 
 
+def _default_supplier_reader(product_id: int):
+    from .. import tools as db
+
+    return db.get_supplier_for_product(product_id)
+
+
 def _default_sales_reader(start_date: date, end_date: date):
     from .. import tools as db
 
     return db.get_sales_by_date_range(start_date, end_date)
+
+
+def _latest_user_text(state: ReorderState) -> str:
+    for message in reversed(state.get("messages", [])):
+        content = getattr(message, "content", "")
+        if getattr(message, "type", None) == "human":
+            return str(content)
+        if isinstance(message, (tuple, list)) and len(message) == 2:
+            if str(message[0]).lower() in {"user", "human"}:
+                return str(message[1])
+    return ""
+
+
+def _requested_month_range(state: ReorderState):
+    text = _latest_user_text(state)
+    months = {name.lower(): number for number, name in enumerate(calendar.month_name) if name}
+    match = re.search(r"\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\s+(\d{4})\b", text, re.IGNORECASE)
+    if not match:
+        match = re.search(r"\b(\d{4})[-/]([0-1]?\d)\b", text)
+        if match:
+            year = int(match.group(1))
+            month = int(match.group(2))
+        else:
+            return None
+    else:
+        month_text = match.group(1).lower()
+        month = months.get(month_text)
+        if month is None:
+            for month_number, month_name in enumerate(calendar.month_abbr):
+                if month_number and month_name.lower() == month_text:
+                    month = month_number
+                    break
+        year = int(match.group(2))
+    if month is None or not 1 <= month <= 12:
+        return None
+    start = date(year, month, 1)
+    end = date(year, month, calendar.monthrange(year, month)[1])
+    return start, end
 
 
 def _format_reorder_plan(plan, sales_start: str, sales_end: str) -> str:
@@ -48,8 +94,8 @@ def _format_reorder_plan(plan, sales_start: str, sales_end: str) -> str:
         )
 
     table_rows = [
-        "| Product | Stock | Units sold | Suggested order | Supplier ID | Est. cost |",
-        "|---|---:|---:|---:|---|---:|",
+        "| Product | Stock | Units sold | Suggested order | Supplier | Phone / Contact | Est. cost |",
+        "|---|---:|---:|---:|---|---|---:|",
     ]
     known_cost_total = 0.0
     has_missing_cost = False
@@ -61,10 +107,12 @@ def _format_reorder_plan(plan, sales_start: str, sales_end: str) -> str:
         else:
             cost_text = f"₹{cost:,.2f}"
             known_cost_total += cost
-        supplier_id = line["supplier_id"] or "Not assigned"
+        supplier_name = line.get("supplier_name") or "Not assigned"
+        supplier_contact = line.get("supplier_contact") or "Unavailable"
+        supplier_text = f"{supplier_name} (ID: {line.get('supplier_id') or 'N/A'})"
         table_rows.append(
             f"| {line['product_name']} | {line['current_stock']} | {line['units_sold']} | "
-            f"{line['order_quantity']} | {supplier_id} | {cost_text} |"
+            f"{line['order_quantity']} | {supplier_text} | {supplier_contact} | {cost_text} |"
         )
 
     total_text = f"Known line costs total ₹{known_cost_total:,.2f}."
@@ -81,12 +129,14 @@ def _format_reorder_plan(plan, sales_start: str, sales_end: str) -> str:
 def create_reorder_workflow(
     inventory_reader: Callable[[], list[dict[str, Any]]] | None = None,
     sales_reader: Callable[[date, date], list[dict[str, Any]]] | None = None,
+    supplier_reader: Callable[[int], list[dict[str, Any]]] | None = None,
     sales_window_days: int | None = None,
     target_cover_days: int | None = None,
 ):
     """Create parallel domain specialists followed by a deterministic decision agent."""
     inventory_reader = inventory_reader or _default_inventory_reader
     sales_reader = sales_reader or _default_sales_reader
+    supplier_reader = supplier_reader or _default_supplier_reader
     window_days = (
         sales_window_days
         if sales_window_days is not None
@@ -103,9 +153,13 @@ def create_reorder_workflow(
     def inventory_agent(_state: ReorderState):
         return {"inventory_snapshot": inventory_reader()}
 
-    def sales_agent(_state: ReorderState):
-        end_date = date.today()
-        start_date = end_date - timedelta(days=window_days - 1)
+    def sales_agent(state: ReorderState):
+        requested_range = _requested_month_range(state)
+        if requested_range:
+            start_date, end_date = requested_range
+        else:
+            end_date = date.today()
+            start_date = end_date - timedelta(days=window_days - 1)
         return {
             "sales_history": sales_reader(start_date, end_date),
             "sales_start": start_date.isoformat(),
@@ -113,11 +167,15 @@ def create_reorder_workflow(
         }
 
     def decision_agent(state: ReorderState):
+        period_start = date.fromisoformat(state["sales_start"])
+        period_end = date.fromisoformat(state["sales_end"])
+        period_days = (period_end - period_start).days + 1
         plan = build_reorder_plan(
             state.get("inventory_snapshot", []),
             state.get("sales_history", []),
-            window_days,
+            period_days,
             cover_days,
+            supplier_reader=supplier_reader,
         )
         answer = _format_reorder_plan(plan, state["sales_start"], state["sales_end"])
         return {"reorder_plan": plan, "messages": [AIMessage(content=answer)]}

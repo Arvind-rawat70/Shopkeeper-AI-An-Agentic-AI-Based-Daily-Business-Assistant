@@ -6,7 +6,138 @@
 
 **An Agentic AI-Based Intelligent Business Assistant for Small Retail Stores**
 
+**Created by:** [Arvind Rawat](https://www.linkedin.com/in/arvind-rawat-27048b2b5/)  
+**GitHub:** [Arvind-rawat70](https://github.com/Arvind-rawat70)
+
 Shopkeeper AI is a multi-agent system that helps small shopkeepers automate daily business tasks — tracking inventory, analyzing sales, recommending restocks, and calculating profit — through natural language, using **LangGraph**, **LLMs**, and real business data.
+
+## 📌 Current Implementation Progress — December 2026
+
+The project now has a routed, specialist-based LangGraph implementation. Each specialist has a focused responsibility instead of every request being handled by one generic agent.
+
+### Current architecture
+
+```mermaid
+flowchart TD
+    U[Shopkeeper / User] --> UI[Streamlit UI]
+    U --> API[FastAPI API]
+
+    UI --> APP[Chat Entry Point]
+    API --> APP
+
+    APP --> ROUTER[Intent Router]
+
+    ROUTER -->|Sales questions| SALES[Sales Agent]
+    ROUTER -->|Inventory questions| INVENTORY[Inventory Agent]
+    ROUTER -->|Exact reorder requests| REORDER[Reorder Agent]
+    ROUTER -->|Promotions or general guidance| RECOMMENDATION[Recommendation Agent]
+
+    SALES --> SALEST[Sales-only tools]
+    INVENTORY --> INVT[Inventory-only tools]
+    RECOMMENDATION --> RECT[Recommendation tools]
+
+    REORDER --> RW[Reorder Workflow]
+
+    RW --> RS[Inventory evidence node]
+    RW --> RD[Sales evidence node]
+    RS --> DB[(MySQL / Database tools)]
+    RD --> DB
+
+    RS --> DECIDE[Deterministic decision node]
+    RD --> DECIDE
+
+    DECIDE --> PLAN[Target stock, order quantity, supplier and cost]
+    PLAN --> DRAFT[Review-only purchase draft]
+
+    SALEST --> DB
+    INVT --> DB
+    RECT --> DB
+
+    DB --> STORE[(Products / Sales / Expenses / Suppliers)]
+
+    DRAFT --> RESPONSE[Grounded AI response]
+    SALES --> RESPONSE
+    INVENTORY --> RESPONSE
+    RECOMMENDATION --> RESPONSE
+    RESPONSE --> U
+```
+
+### Specialist responsibilities
+
+| Agent | Responsibility | Main tools or workflow |
+|---|---|---|
+| **Router** | Classifies the latest request and dispatches it to one specialist | Keyword rules first, LLM fallback second |
+| **Sales Agent** | Sales, transactions, revenue, expenses and profit | Sales-only tools |
+| **Inventory Agent** | Stock, products, suppliers and stock updates | Inventory-only tools |
+| **Reorder Agent** | Exact reorder quantities, target stock and purchase-cost draft | Collaborative reorder workflow |
+| **Recommendation Agent** | Promotions, bundles, upselling and general business suggestions | Recommendation tools |
+
+### Reorder workflow
+
+```mermaid
+sequenceDiagram
+    participant U as Shopkeeper
+    participant R as Reorder Agent
+    participant I as Inventory Evidence
+    participant S as Sales Evidence
+    participant D as Decision Node
+
+    U->>R: Create a reorder draft
+    R->>I: Read all products and current stock
+    R->>S: Read sales for the configured period
+    I-->>D: Stock, purchase price and supplier ID
+    S-->>D: Quantity sold by product
+    D->>D: Calculate average daily sales and target stock
+    D-->>R: Order quantities and estimated costs
+    R-->>U: Review-only purchase draft
+```
+
+The reorder calculation is deterministic:
+
+```text
+Average daily sales = units sold / sales window days
+Target stock       = round up (average daily sales × target cover days)
+Order quantity     = max(0, target stock − current stock)
+Estimated cost     = order quantity × purchase price
+```
+
+Default settings are:
+
+- Sales window: 30 days
+- Target stock cover: 14 days
+- No lead-time, safety-stock or unobserved-demand assumptions
+- No product order is placed and no stock is changed
+
+### Completed capabilities
+
+- ✅ Streamlit and FastAPI entry points
+- ✅ LangGraph specialist routing
+- ✅ Separate Sales Agent, Inventory Agent, Reorder Agent and Recommendation Agent
+- ✅ Separate prompts and tool sets for specialists
+- ✅ Read-only database tools
+- ✅ Deterministic reorder planning with unit and integration tests
+- ✅ MySQL/SQLAlchemy data integration
+- ✅ Revenue, expense and profit-related chat tools
+- ✅ Email notification service and scheduled morning/evening reports
+- ✅ ML demand-forecasting notebook and saved model workflow
+- ✅ Product, sales, expense and supplier database support
+
+### Routing examples
+
+| Example request | Routed to |
+|---|---|
+| "What was my profit this month?" | Sales Agent |
+| "Which products have low stock?" | Inventory Agent |
+| "How much rice should I reorder?" | Reorder Agent |
+| "Make a purchase draft from recent sales and stock" | Reorder Agent |
+| "Which products should I promote or bundle?" | Recommendation Agent |
+
+### Current boundaries
+
+- The Reorder Agent creates a **recommendation only**; it does not execute supplier orders.
+- The Recommendation Agent does not calculate exact purchase quantities; that responsibility belongs to the Reorder Agent.
+- The saved M5 demand model is not yet the live source for real-store reorder quantities. The live reorder workflow currently uses observed sales velocity and target cover days.
+- Real-store ML validation and periodic model retraining are still pending as additional sales history accumulates.
 
 ---
 
@@ -81,10 +212,10 @@ inventory is relatively low.
 |---|---|
 | **Product Management** | Add/update/delete/view products (name, category, prices, stock, supplier) |
 | **Sales Management** | Records daily transactions |
-| **Inventory Agent** | Flags low-stock vs. normal-stock products |
-| **Sales Analysis Agent** | Daily/weekly sales, best sellers, slow movers, revenue trends |
-| **Purchase Recommendation Agent** | Combines stock + sales history + demand forecast → reorder quantities |
-| **Profit Analysis Agent** | Revenue − Product Cost − Expenses = Estimated Profit |
+| **Inventory Agent** | Checks stock, products and supplier information |
+| **Sales Agent** | Daily/weekly sales, best sellers, slow movers, revenue and profit |
+| **Reorder Agent** | Combines inventory and sales evidence to create review-only reorder quantities |
+| **Recommendation Agent** | Provides promotions, bundles, upselling and general business recommendations |
 | **Daily Report Agent** | End-of-day summary: revenue, profit, best sellers, low stock, recommendations |
 
 **Sample daily report:**
@@ -178,10 +309,10 @@ Flow: `Query → Intent → Database Data → Analysis → Recommendation → Fi
 | 4 | Create `shopkeeper_ai` database | ✅ |
 | 5 | Create tables | ✅ |
 | 6 | Insert dummy data | ✅ |
-| 7 | Connect Python → MySQL via SQLAlchemy | 🔜 Next |
-| 8 | Test `SELECT` queries from Python | ⬜ |
-| 9 | Build database tools | ⬜ |
-| 10 | Build agents | ⬜ |
+| 7 | Connect Python → MySQL via SQLAlchemy | ✅ |
+| 8 | Test `SELECT` queries from Python | ✅ |
+| 9 | Build database tools | ✅ |
+| 10 | Build routed specialist agents | ✅ |
 
 ---
 
@@ -197,7 +328,7 @@ Your current flow is:
 
 User Query → Groq LLM → LangGraph → Database Tool → MySQL → Real Business Data → AI Response
 
-The next major step is to turn these tools into specialized agents such as the Inventory Agent, Sales Agent, Purchase Recommendation Agent, and Business Analyst Agent.
+The specialist-agent layer is now implemented for Sales, Inventory, Reorder and Recommendations. Remaining work is focused on production hardening, real-store model validation and replacing the experimental M5-based forecast with retrained live-store data.
 
 
 # Shopkeeper AI — ML & Recommendation Module
@@ -617,8 +748,8 @@ Compared 5 models:
 ## Next Steps
 
 - [ ] Light hyperparameter tuning on Ridge (`alpha` search via `TimeSeriesSplit` cross-validation)
-- [ ] Connect the saved model to the MySQL-backed Purchase Agent for live predictions
-- [ ] Wire predicted demand into the reorder calculation
+- [ ] Connect validated live-store predictions to the MySQL-backed Reorder Agent
+- [ ] Wire forecast demand into the reorder calculation without weakening the current deterministic fallback
 - [ ] Replace the M5-derived training data with real shop sales data once the database accumulates enough history (Phase 3 of the original roadmap)
 
 ---

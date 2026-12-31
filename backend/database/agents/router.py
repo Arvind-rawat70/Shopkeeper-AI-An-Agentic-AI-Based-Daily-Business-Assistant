@@ -14,7 +14,9 @@ def _heuristic_route(messages) -> str:
         str(getattr(message, "content", ""))
         for message in messages[-4:]
     ).lower()
-    if re.search(r"\b(recommend|recommendation|reorder|restock|purchase|forecast|demand)\b", text):
+    if re.search(r"\b(reorder|restock|replenish|purchase order|what should i buy|how much should i order)\b", text):
+        return "reorder"
+    if re.search(r"\b(recommend|recommendation|promote|promotion|upsell|cross.sell|bundle)\b", text):
         return "recommendation"
     if re.search(r"\b(stock|inventory|supplier|product|quantity|shelf)\b", text):
         return "inventory"
@@ -37,7 +39,7 @@ def route_to_specialist(llm, messages) -> str:
                 item.get("text", "") if isinstance(item, dict) else str(item)
                 for item in content
             )
-        match = re.search(r"\b(sales|inventory|recommendation)\b", str(content).lower())
+        match = re.search(r"\b(sales|inventory|reorder|recommendation)\b", str(content).lower())
         if match:
             return match.group(1)
     except Exception:
