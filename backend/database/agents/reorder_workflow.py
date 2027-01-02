@@ -53,23 +53,37 @@ def _latest_user_text(state: ReorderState) -> str:
 def _requested_month_range(state: ReorderState):
     text = _latest_user_text(state)
     months = {name.lower(): number for number, name in enumerate(calendar.month_name) if name}
-    match = re.search(r"\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\s+(\d{4})\b", text, re.IGNORECASE)
+    for month_number, month_name in enumerate(calendar.month_abbr):
+        if month_number:
+            months.setdefault(month_name.lower(), month_number)
+
+    month_names = "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec"
+    match = re.search(
+        rf"\b({month_names})\b(?:\s+(?:of\s+)?month)?(?:\s+of)?\s+(\d{{4}})\b",
+        text,
+        re.IGNORECASE,
+    )
     if not match:
-        match = re.search(r"\b(\d{4})[-/]([0-1]?\d)\b", text)
-        if match:
+        match = re.search(
+            rf"\b(\d{{4}})\s+(?:month\s+)?({month_names})\b(?:\s+month)?",
+            text,
+            re.IGNORECASE,
+        )
+
+    if match:
+        if match.group(1).isdigit():
             year = int(match.group(1))
-            month = int(match.group(2))
+            month_text = match.group(2).lower()
         else:
-            return None
-    else:
-        month_text = match.group(1).lower()
+            month_text = match.group(1).lower()
+            year = int(match.group(2))
         month = months.get(month_text)
-        if month is None:
-            for month_number, month_name in enumerate(calendar.month_abbr):
-                if month_number and month_name.lower() == month_text:
-                    month = month_number
-                    break
-        year = int(match.group(2))
+    else:
+        match = re.search(r"\b(\d{4})[-/]([0-1]?\d)\b", text)
+        if not match:
+            return None
+        year = int(match.group(1))
+        month = int(match.group(2))
     if month is None or not 1 <= month <= 12:
         return None
     start = date(year, month, 1)
